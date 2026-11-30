@@ -2,6 +2,8 @@
 
 Compacts a large [Pi](https://pi.dev) conversation when you come back to it after its prompt cache has expired.
 
+<p align="center"><img src="media/how-it-works.png" width="520" alt="How it works: you come back to a 122k-token conversation after its cache expired, Haiku summarizes the older part for under 1 cent, and your message goes out on 47k tokens. The first message back costs $0.20 instead of $0.49."></p>
+
 Once the cache is gone, your next message pays to write the whole conversation to the cache again. If the conversation holds more than `minTokens` (100k by default), pi-cold-compact compacts it first, so that message writes a summary instead. A session you never come back to costs nothing.
 
 ## What happens when
