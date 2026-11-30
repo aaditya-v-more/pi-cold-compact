@@ -12,18 +12,32 @@
 // - label: the client label pi-anthropic-auth puts in Anthropic's billing header. Any sdk-* label is
 //   rewritten to this one just before a request is sent. It is plain text there, outside the header's
 //   hashes, so the request stays valid.
+//
+// Everything it does is shown. A cold compaction gets a notice while it runs and a card in the
+// transcript once it is done (RPC clients such as T3 Code get a second notice instead of the card).
+// Changing the compaction overrides or a client label gets a notice too.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+	getAgentDir,
+	type CompactionResult,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type SessionEntry,
+} from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
 
 type Model = NonNullable<ExtensionContext["model"]>;
 type Settings = { minTokens: number; capTokens: number; label: string };
 
 const DEFAULTS: Settings = { minTokens: 100_000, capTokens: 0, label: "" };
-const SDK_LABEL = /(x-anthropic-billing-header: [^"]*?cc_entrypoint=)sdk-[^;"\\\s]*/g;
+const SDK_LABEL = /(x-anthropic-billing-header: [^"]*?cc_entrypoint=)(sdk-[^;"\\\s]*)/g;
 // Shared by every copy of this module in the process: a /reload loads a new copy, but fetch is wrapped once.
 const GUARDED = Symbol.for("pi-cold-compact.label-guard");
 const LABEL = Symbol.for("pi-cold-compact.label");
+const LABEL_NOTICE = Symbol.for("pi-cold-compact.label-notice");
+/** The custom entry type of the transcript card. Custom entries never reach the model. */
+const CARD = "pi-cold-compact";
 
 function readSettings(pi: ExtensionAPI): Settings {
 	const raw = (pi.getSettings() as { coldCompact?: Partial<Record<keyof Settings, unknown>> }).coldCompact ?? {};
@@ -37,7 +51,22 @@ function readSettings(pi: ExtensionAPI): Settings {
 }
 
 function formatTokens(tokens: number): string {
+	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
 	return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+}
+
+function formatAgo(ms: number): string {
+	const minutes = Math.floor(ms / 60_000);
+	if (minutes < 1) return "less than a minute";
+	if (minutes < 60) return `${minutes} min`;
+	const hours = Math.floor(minutes / 60);
+	if (hours >= 48) return `${Math.floor(hours / 24)} days`;
+	return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+}
+
+function formatCost(cost: number): string {
+	if (cost >= 0.01) return `$${cost.toFixed(2)}`;
+	return cost > 0 ? `$${cost.toFixed(4)}` : "$0";
 }
 
 // Compacting when you come back
@@ -86,6 +115,55 @@ function contextTokens(ctx: ExtensionContext): number | undefined {
 	return undefined;
 }
 
+/** What one cold compaction did. Kept in the session as a custom entry, so it shows again on resume. */
+export type ColdCompactCard = {
+	/** How long before the compaction the prompt cache had expired, in milliseconds. */
+	expiredAgo: number;
+	tokensBefore: number;
+	/** Pi's estimate of the context after the compaction. */
+	tokensAfter?: number;
+	/** The model that wrote the summary, as "provider/id", where it is known. */
+	summarizer?: string;
+	/** The summary request's usage: tokens in, tokens out, and its cost where Pi knows the price. */
+	summary?: { input: number; output: number; cost?: number };
+	seconds: number;
+	/** Set when the compaction failed: the message then went out on the whole conversation. */
+	error?: string;
+};
+
+function isCard(data: unknown): data is ColdCompactCard {
+	const card = data as Partial<ColdCompactCard> | undefined;
+	return !!card && typeof card.expiredAgo === "number" && typeof card.tokensBefore === "number" && typeof card.seconds === "number";
+}
+
+/** The card's two lines: what happened and when the cache expired, then the numbers. */
+export function describeCard(card: ColdCompactCard): { title: string; detail: string; failed: boolean } {
+	const expired = `the prompt cache expired ${formatAgo(card.expiredAgo)} ago`;
+	if (card.error) {
+		return {
+			title: `Cold compact failed · ${expired}`,
+			detail: `${card.error.replace(/\.$/, "")}. This message went out on the whole conversation (${formatTokens(card.tokensBefore)} tokens).`,
+			failed: true,
+		};
+	}
+	const parts = [`${formatTokens(card.tokensBefore)} → ${card.tokensAfter === undefined ? "?" : formatTokens(card.tokensAfter)} tokens`];
+	if (card.summarizer) parts.push(`summary by ${card.summarizer}`);
+	if (card.summary) {
+		const cost = card.summary.cost === undefined ? "" : `, ${formatCost(card.summary.cost)}`;
+		parts.push(`${formatTokens(card.summary.input)} in, ${formatTokens(card.summary.output)} out${cost}`);
+	}
+	parts.push(`${card.seconds.toFixed(1)} s`);
+	return { title: `Cold compact · ${expired}`, detail: parts.join(" · "), failed: false };
+}
+
+/** The model that wrote the summary: pi-cache-keeper's fallback model when an extension wrote it, else the session's. */
+function summarizer(pi: ExtensionAPI, ctx: ExtensionContext, fromExtension: boolean | undefined): string | undefined {
+	if (fromExtension === undefined) return undefined;
+	if (!fromExtension) return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+	const fallback = (pi.getSettings() as { cacheKeeper?: { fallbackCompactionModel?: unknown } }).cacheKeeper?.fallbackCompactionModel;
+	return typeof fallback === "string" && fallback.includes("/") ? fallback : undefined;
+}
+
 // Same size cap on every model
 
 function syncCap(ctx: ExtensionContext, cap: number): number {
@@ -116,10 +194,10 @@ function syncCap(ctx: ExtensionContext, cap: number): number {
 
 // Client label
 
-type LabelHolder = typeof globalThis & { [LABEL]?: string };
+type Shared = typeof globalThis & { [LABEL]?: string; [LABEL_NOTICE]?: (from: string, to: string) => void };
 
 function setLabel(label: string): void {
-	(globalThis as LabelHolder)[LABEL] = label;
+	(globalThis as Shared)[LABEL] = label;
 	if (label) guardLabels();
 }
 
@@ -127,9 +205,13 @@ function guardLabels(): void {
 	const inner = globalThis.fetch as (typeof fetch & { [GUARDED]?: true }) | undefined;
 	if (!inner || inner[GUARDED]) return;
 	const guarded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-		const label = (globalThis as LabelHolder)[LABEL];
+		const label = (globalThis as Shared)[LABEL];
 		if (!label) return inner(input, init);
-		const relabel = (body: string) => body.replace(SDK_LABEL, `$1${label}`);
+		const relabel = (body: string) =>
+			body.replace(SDK_LABEL, (_match, head: string, from: string) => {
+				(globalThis as Shared)[LABEL_NOTICE]?.(from, label);
+				return `${head}${label}`;
+			});
 		if (typeof init?.body === "string" && init.body.includes("cc_entrypoint=sdk-")) {
 			const headers = new Headers(init.headers);
 			headers.delete("content-length");
@@ -155,6 +237,21 @@ export default function (pi: ExtensionAPI) {
 		// Settings not readable yet: session_start sets it before any request.
 	}
 
+	pi.registerEntryRenderer<ColdCompactCard>(CARD, (entry, _options, theme) => {
+		if (!isCard(entry.data)) return undefined;
+		const { title, detail, failed } = describeCard(entry.data);
+		const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+		box.addChild(new Text(theme.fg(failed ? "warning" : "accent", theme.bold(`❄ ${title}`)), 0, 0));
+		box.addChild(new Text(theme.fg(failed ? "warning" : "muted", detail), 0, 0));
+		return box;
+	});
+
+	// Set while this extension's compaction runs: session_compact says whether an extension wrote the summary.
+	let running: { fromExtension?: boolean } | undefined;
+	pi.on("session_compact", (event) => {
+		if (running) running.fromExtension = event.fromExtension;
+	});
+
 	// Only interactive sessions (the terminal UI, and RPC clients such as T3 Code) compact first. A
 	// headless run is a script or a subagent, and runs on the 5-minute cache, so it would misjudge a
 	// conversation cached for an hour.
@@ -167,12 +264,37 @@ export default function (pi: ExtensionAPI) {
 		const tokens = contextTokens(ctx);
 		if (tokens === undefined || tokens <= minTokens) return { action: "continue" };
 
-		ctx.ui.notify(`The prompt cache has expired: compacting ${formatTokens(tokens)} tokens before sending.`, "info");
-		const error = await new Promise<Error | undefined>((resolve) =>
-			ctx.compact({ onComplete: () => resolve(undefined), onError: resolve }),
+		const expiredAgo = Date.now() - expiry;
+		ctx.ui.notify(
+			`❄ The prompt cache expired ${formatAgo(expiredAgo)} ago: compacting ${formatTokens(tokens)} tokens before your message goes out…`,
+			"info",
 		);
-		// Never hold the message back: without the compaction it still goes out, on the whole conversation.
-		if (error) ctx.ui.notify(`Compaction failed, so this message goes out on the whole conversation: ${error.message}`, "warning");
+		const started = Date.now();
+		running = {};
+		const outcome = await new Promise<{ result?: CompactionResult; error?: Error }>((resolve) =>
+			ctx.compact({ onComplete: (result) => resolve({ result }), onError: (error) => resolve({ error }) }),
+		);
+		const fromExtension = running.fromExtension;
+		running = undefined;
+
+		const usage = outcome.result?.usage;
+		const card: ColdCompactCard = {
+			expiredAgo,
+			tokensBefore: outcome.result?.tokensBefore ?? tokens,
+			tokensAfter: outcome.result?.estimatedTokensAfter,
+			summarizer: outcome.result ? summarizer(pi, ctx, fromExtension) : undefined,
+			summary: usage ? { input: usage.input + usage.cacheRead + usage.cacheWrite, output: usage.output, cost: usage.cost?.total } : undefined,
+			seconds: (Date.now() - started) / 1000,
+			error: outcome.error ? outcome.error.message || String(outcome.error) : undefined,
+		};
+		// The card stays in the session (custom entries never reach the model). The terminal UI draws it;
+		// other clients get it as a notice. Never hold the message back: without the compaction it still
+		// goes out, on the whole conversation.
+		pi.appendEntry(CARD, card);
+		if (ctx.mode !== "tui") {
+			const { title, detail, failed } = describeCard(card);
+			ctx.ui.notify(`❄ ${title} · ${detail}`, failed ? "warning" : "info");
+		}
 		return { action: "continue" };
 	});
 
@@ -182,7 +304,8 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const changed = syncCap(ctx, capTokens);
 			if (changed > 0 && ctx.hasUI) {
-				ctx.ui.notify(`pi-cold-compact: ${changed} model(s) now compact at ${formatTokens(capTokens)} tokens, from the next session`, "info");
+				const models = changed === 1 ? "1 model" : `${changed} models`;
+				ctx.ui.notify(`pi-cold-compact: ${models} now auto-compact at ${formatTokens(capTokens)} tokens, from the next session`, "info");
 			}
 		} catch (error) {
 			if (ctx.hasUI) ctx.ui.notify(`pi-cold-compact couldn't update the compaction overrides: ${(error as Error).message}`, "error");
@@ -190,6 +313,17 @@ export default function (pi: ExtensionAPI) {
 	};
 	pi.on("session_start", (_event, ctx) => {
 		setLabel(readSettings(pi).label);
+		// A rewritten label is shown once per session and label, when the session has a UI.
+		const told = new Set<string>();
+		(globalThis as Shared)[LABEL_NOTICE] = (from, to) => {
+			if (told.has(from) || !ctx.hasUI) return;
+			told.add(from);
+			try {
+				ctx.ui.notify(`pi-cold-compact: a request was labelled ${from}; it went out as ${to}. Shown once per session.`, "info");
+			} catch {
+				// The session was replaced while the request was in flight.
+			}
+		};
 		syncCapAndReport(ctx);
 	});
 	pi.on("model_select", (_event, ctx) => syncCapAndReport(ctx));

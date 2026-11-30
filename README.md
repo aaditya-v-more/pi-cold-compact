@@ -18,13 +18,43 @@ Once the cache is gone, your next message pays to write the whole conversation t
 | The compaction fails | The message still goes out, on the whole conversation, with a warning |
 | `pi -p`, JSON mode, subagents | Nothing. Only interactive sessions compact first: the terminal UI, and RPC clients such as T3 Code |
 
+## What you see
+
+Everything it does is shown where you're working.
+
+While it compacts, a notice:
+
+```text
+❄ The prompt cache expired 12 min ago: compacting 122k tokens before your message goes out…
+```
+
+Once the summary is written, a card in the transcript, just above your message:
+
+```text
+❄ Cold compact · the prompt cache expired 12 min ago
+122k → 47k tokens · summary by anthropic/claude-haiku-5-5 · 77k in, 776 out, $0.0081 · 3.1 s
+```
+
+The card is kept in the session as a custom entry, which never reaches the model, so it's still there when you reopen the session. RPC clients don't draw extension cards, so there the same two lines arrive as a second notice. T3 Code shows both notices in the thread.
+
+If the compaction fails, the card says so, and the message goes out on the whole conversation.
+
+The two smaller jobs also tell you when they act:
+
+```text
+pi-cold-compact: 2 models now auto-compact at 350k tokens, from the next session
+pi-cold-compact: a request was labelled sdk-cli; it went out as claude-desktop. Shown once per session.
+```
+
+Pi's own `notices.compactionCosts` setting adds the cost of every compaction to the transcript, including the ones Pi starts itself.
+
 ## Install
 
 ```sh
 pi install git:github.com/aaditya-v-more/pi-cold-compact
 ```
 
-Tested with Pi 1.6.0, next to `@gotgenes/pi-anthropic-auth` and `pi-cache-keeper`.
+Tested with Pi 1.7.0 (and 1.6.0), next to `@gotgenes/pi-anthropic-auth` and `pi-cache-keeper`.
 
 ## Settings
 
@@ -66,6 +96,14 @@ It runs Pi's own compaction, the same as `/compact`, so other extensions' compac
 ## When the cache counts as expired
 
 The same rule as Pi's cache warming: the last request that used the cache, plus the model's cache lifetime for the retention in use. For Anthropic that is 5 minutes, or 1 hour with `PI_CACHE_RETENTION=long`, which pi-cache-keeper sets for interactive sessions. Models with no known lifetime are left alone.
+
+## Tests
+
+```sh
+npm test
+```
+
+Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts and when it doesn't, the notices and the card, a failed compaction, the label rewrite, and the overrides.
 
 ## Credits
 
