@@ -1,0 +1,25 @@
+{
+  "name": "pi-cold-compact",
+  "version": "0.1.0",
+  "description": "Compacts a large Pi conversation when you come back to it after its prompt cache has expired",
+  "keywords": ["pi-package", "pi", "extension", "compaction", "prompt-cache"],
+  "license": "MIT",
+  "author": "Aaditya Vitthal More",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aaditya-v-more/pi-cold-compact.git"
+  },
+  "type": "module",
+  "files": ["index.ts"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.6.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}
