@@ -1,0 +1,268 @@
+<!doctype html>
+<!-- Source of how-it-works.png. To re-render it at 2400x3000:
+     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+       --force-device-scale-factor=2 --window-size=1200,1500 --virtual-time-budget=10000 \
+       --screenshot="$PWD/how-it-works.png" "file://$PWD/how-it-works.html"
+     Prices are Anthropic's API list prices on 30 Nov 2026; token counts are from a real 122.6k-token session. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pi-cold-compact: how it works</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=block" rel="stylesheet">
+<style>
+  :root {
+    --bg: #070c16;
+    --ink: #eaf4ff;
+    --muted: #a5b8cc;
+    --dim: #6a7f97;
+    --ice: #8fd8ff;
+    --ember: #ff8a4c;
+    --ember-2: #ff5a36;
+    --mint: #5be7a9;
+    --mint-2: #22c58a;
+    --line: rgba(143, 216, 255, 0.09);
+    --panel: rgba(13, 24, 41, 0.78);
+    --edge: rgba(143, 216, 255, 0.16);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1200px; height: 1500px; background: var(--bg); }
+  body {
+    font-family: Inter, system-ui, sans-serif;
+    color: var(--ink);
+    position: relative;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .bg {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(820px 560px at 10% -6%, rgba(79, 182, 240, 0.28), transparent 62%),
+      radial-gradient(760px 540px at 106% 104%, rgba(91, 231, 169, 0.15), transparent 60%),
+      linear-gradient(180deg, #0b1526 0%, #070c16 72%);
+  }
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(var(--line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    -webkit-mask-image: radial-gradient(ellipse 85% 55% at 50% 30%, #000 25%, transparent 80%);
+  }
+  .wrap { position: relative; height: 100%; padding: 64px 72px 54px; display: flex; flex-direction: column; }
+
+  .tag {
+    align-self: flex-start;
+    display: inline-flex; align-items: center; gap: 12px;
+    font: 500 22px 'JetBrains Mono', monospace; color: var(--ice);
+    padding: 9px 20px 9px 14px;
+    border: 1.5px solid rgba(143, 216, 255, 0.42); border-radius: 999px;
+    background: rgba(143, 216, 255, 0.06);
+  }
+  .tag svg { width: 24px; height: 24px; color: var(--ice); }
+  h1 { font: 700 84px/0.98 'Space Grotesk', sans-serif; letter-spacing: -2.5px; margin-top: 28px; }
+  h1 .cold { color: var(--ice); }
+  .sub { font-size: 27px; line-height: 1.35; color: var(--muted); margin-top: 18px; }
+
+  .flow { margin-top: 38px; }
+  .flow svg { display: block; width: 1056px; height: 360px; }
+  .steps { display: grid; grid-template-columns: 298px 460px 298px; margin-top: 10px; text-align: center; }
+  .num {
+    display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
+    font: 700 17px 'JetBrains Mono', monospace; color: var(--bg); background: var(--ice); margin-bottom: 10px;
+  }
+  .step:nth-child(2) .num { background: var(--mint); }
+  .step:nth-child(3) .num { background: var(--mint); }
+  .step b { display: block; font: 600 26px/1.2 'Space Grotesk', sans-serif; }
+  .step .cap { display: block; font-size: 20px; color: var(--muted); margin-top: 5px; }
+
+  .cost { margin-top: 36px; padding: 26px 30px 28px; border-radius: 22px; background: var(--panel); border: 1.5px solid var(--edge); }
+  .cost-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .cost-head h2 { font: 600 29px 'Space Grotesk', sans-serif; }
+  .cost-head small { font: 500 16px 'JetBrains Mono', monospace; color: var(--dim); }
+  .row { display: grid; grid-template-columns: 262px 1fr 92px; align-items: center; gap: 18px; margin-top: 18px; }
+  .row .lab { font-size: 21px; color: var(--muted); }
+  .row .lab b { color: var(--ink); font-weight: 600; }
+  .bar { height: 52px; border-radius: 12px; background: rgba(143, 216, 255, 0.06); display: flex; overflow: hidden; }
+  .fill { height: 100%; display: flex; align-items: center; padding-left: 16px; font: 500 18px 'JetBrains Mono', monospace; white-space: nowrap; }
+  .fill.ember { width: 100%; background: linear-gradient(90deg, var(--ember-2), var(--ember)); color: #2b0d01; }
+  .fill.haiku { width: 1.65%; min-width: 9px; padding: 0; background: var(--ice); }
+  .fill.mint { width: 38.5%; margin-left: 2px; background: linear-gradient(90deg, var(--mint-2), var(--mint)); color: #032619; }
+  .row .val { font: 700 29px 'JetBrains Mono', monospace; text-align: right; }
+  .val.e { color: var(--ember); }
+  .val.m { color: var(--mint); }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 18px; }
+  .stat { padding: 22px 26px 22px; border-radius: 20px; background: var(--panel); border: 1.5px solid var(--edge); }
+  .stat .pre { display: block; font: 500 17px 'JetBrains Mono', monospace; color: var(--dim); margin-bottom: 8px; }
+  .stat .big { font: 700 72px/1 'Space Grotesk', sans-serif; letter-spacing: -2px; }
+  .stat p { font-size: 19px; color: var(--muted); margin-top: 10px; line-height: 1.3; }
+
+  .foot { margin-top: auto; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; }
+  .url { font: 500 24px 'JetBrains Mono', monospace; color: var(--ice); }
+  .fine { font-size: 15px; color: var(--dim); margin-top: 8px; }
+  .lic { font-size: 19px; color: var(--dim); text-align: right; line-height: 1.35; }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="grid"></div>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="flake" viewBox="-12 -12 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <path d="M0 0V-10.5M0 -6.5L-3.2 -9.6M0 -6.5L3.2 -9.6"/>
+        <path transform="rotate(60)" d="M0 0V-10.5M0 -6.5L-3.2 -9.6M0 -6.5L3.2 -9.6"/>
+        <path transform="rotate(120)" d="M0 0V-10.5M0 -6.5L-3.2 -9.6M0 -6.5L3.2 -9.6"/>
+        <path transform="rotate(180)" d="M0 0V-10.5M0 -6.5L-3.2 -9.6M0 -6.5L3.2 -9.6"/>
+        <path transform="rotate(240)" d="M0 0V-10.5M0 -6.5L-3.2 -9.6M0 -6.5L3.2 -9.6"/>
+        <path transform="rotate(300)" d="M0 0V-10.5M0 -6.5L-3.2 -9.6M0 -6.5L3.2 -9.6"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="wrap">
+  <div class="tag"><svg viewBox="0 0 24 24"><use href="#flake" x="0" y="0" width="24" height="24"/></svg>pi-cold-compact</div>
+  <h1><span class="cold">Cold cache?</span><br>Compact first, then send.</h1>
+  <p class="sub">When you come back to a big conversation after its prompt cache expired.</p>
+
+  <div class="flow">
+    <svg viewBox="0 0 1056 360" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="frost" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#dff3ff" stop-opacity="0.20"/>
+          <stop offset="0.55" stop-color="#dff3ff" stop-opacity="0.04"/>
+          <stop offset="1" stop-color="#dff3ff" stop-opacity="0"/>
+        </linearGradient>
+        <radialGradient id="nodeG" cx="0.4" cy="0.35" r="0.75">
+          <stop offset="0" stop-color="#1d4b56"/>
+          <stop offset="1" stop-color="#0d2032"/>
+        </radialGradient>
+        <linearGradient id="iceMint" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#8fd8ff"/>
+          <stop offset="1" stop-color="#5be7a9"/>
+        </linearGradient>
+        <linearGradient id="arrowL" gradientUnits="userSpaceOnUse" x1="292" y1="0" x2="442" y2="0">
+          <stop offset="0" stop-color="#8fd8ff" stop-opacity="0.35"/>
+          <stop offset="1" stop-color="#8fd8ff"/>
+        </linearGradient>
+        <linearGradient id="arrowR" gradientUnits="userSpaceOnUse" x1="612" y1="0" x2="762" y2="0">
+          <stop offset="0" stop-color="#5be7a9" stop-opacity="0.45"/>
+          <stop offset="1" stop-color="#5be7a9"/>
+        </linearGradient>
+        <filter id="blur18" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>
+        <filter id="blur10" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="10"/></filter>
+      </defs>
+
+      <!-- 1. the whole conversation, gone cold -->
+      <rect x="14" y="40" width="272" height="280" rx="18" fill="#8fd8ff" opacity="0.10" filter="url(#blur10)"/>
+      <g stroke="rgba(143,216,255,0.42)" stroke-width="1.5" fill="#0f1f33">
+        <rect x="24" y="50" width="250" height="38" rx="11"/>
+        <rect x="44" y="94" width="230" height="38" rx="11"/>
+        <rect x="24" y="138" width="250" height="38" rx="11"/>
+        <rect x="44" y="182" width="230" height="38" rx="11"/>
+        <rect x="24" y="226" width="250" height="38" rx="11"/>
+        <rect x="44" y="270" width="230" height="38" rx="11"/>
+      </g>
+      <g fill="#8fd8ff" opacity="0.34">
+        <rect x="42" y="61" width="160" height="7" rx="3.5"/><rect x="42" y="72" width="96" height="7" rx="3.5"/>
+        <rect x="62" y="105" width="150" height="7" rx="3.5"/><rect x="62" y="116" width="110" height="7" rx="3.5"/>
+        <rect x="42" y="149" width="184" height="7" rx="3.5"/><rect x="42" y="160" width="80" height="7" rx="3.5"/>
+        <rect x="62" y="193" width="128" height="7" rx="3.5"/><rect x="62" y="204" width="100" height="7" rx="3.5"/>
+        <rect x="42" y="237" width="170" height="7" rx="3.5"/><rect x="42" y="248" width="120" height="7" rx="3.5"/>
+        <rect x="62" y="281" width="156" height="7" rx="3.5"/><rect x="62" y="292" width="72" height="7" rx="3.5"/>
+      </g>
+      <rect x="18" y="44" width="262" height="270" rx="15" fill="url(#frost)"/>
+      <g color="#d6f0ff" opacity="0.8">
+        <use href="#flake" x="250" y="44" width="26" height="26"/>
+        <use href="#flake" x="18" y="118" width="20" height="20"/>
+        <use href="#flake" x="258" y="184" width="22" height="22"/>
+        <use href="#flake" x="26" y="242" width="18" height="18"/>
+        <use href="#flake" x="244" y="290" width="20" height="20"/>
+      </g>
+      <g>
+        <rect x="24" y="2" width="200" height="36" rx="18" fill="rgba(143,216,255,0.12)" stroke="rgba(143,216,255,0.55)" stroke-width="1.5"/>
+        <use href="#flake" x="34" y="10" width="20" height="20" color="#8fd8ff"/>
+        <text x="62" y="26" font-family="JetBrains Mono, monospace" font-size="18" font-weight="500" fill="#8fd8ff">cache expired</text>
+      </g>
+
+      <!-- 2. a cheap model summarizes the older part -->
+      <path d="M292 179H442" stroke="url(#arrowL)" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.1 13" fill="none"/>
+      <path d="M434 166L449 179L434 192" stroke="#8fd8ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <circle cx="528" cy="179" r="94" fill="#5be7a9" opacity="0.16" filter="url(#blur18)"/>
+      <circle cx="528" cy="179" r="70" fill="url(#nodeG)" stroke="url(#iceMint)" stroke-width="3"/>
+      <path d="M493 154L516 179L493 204M563 154L540 179L563 204" stroke="#5be7a9" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <path d="M612 179H762" stroke="url(#arrowR)" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.1 13" fill="none"/>
+      <path d="M754 166L769 179L754 192" stroke="#5be7a9" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+      <!-- 3. the small version goes out with your message -->
+      <rect x="774" y="140" width="266" height="178" rx="18" fill="#5be7a9" opacity="0.10" filter="url(#blur10)"/>
+      <rect x="784" y="148" width="246" height="72" rx="14" fill="rgba(91,231,169,0.13)" stroke="#5be7a9" stroke-width="2"/>
+      <text x="804" y="175" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700" fill="#5be7a9">summary</text>
+      <g fill="#5be7a9" opacity="0.55">
+        <rect x="804" y="187" width="170" height="7" rx="3.5"/>
+        <rect x="804" y="201" width="118" height="7" rx="3.5"/>
+      </g>
+      <g stroke="rgba(143,216,255,0.42)" stroke-width="1.5" fill="#0f1f33">
+        <rect x="784" y="226" width="246" height="38" rx="11"/>
+        <rect x="784" y="270" width="246" height="38" rx="11"/>
+      </g>
+      <g fill="#8fd8ff" opacity="0.34">
+        <rect x="802" y="237" width="150" height="7" rx="3.5"/><rect x="802" y="248" width="96" height="7" rx="3.5"/>
+        <rect x="802" y="281" width="176" height="7" rx="3.5"/><rect x="802" y="292" width="110" height="7" rx="3.5"/>
+      </g>
+      <path d="M928 140C928 112 944 94 966 90" stroke="#5be7a9" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="0.1 9" fill="none" opacity="0.9"/>
+      <g transform="translate(972 60)">
+        <polygon points="0,24 58,0 42,54 30,36" fill="#eaf4ff"/>
+        <path d="M30 36L58 0" stroke="#0b1526" stroke-width="2.5" stroke-linecap="round"/>
+        <polygon points="30,36 27,52 37,43" fill="#b9d3ea"/>
+      </g>
+
+      <text x="149" y="348" text-anchor="middle" font-family="Space Grotesk, sans-serif" font-size="30" font-weight="700" fill="#eaf4ff">122k tokens</text>
+      <text x="528" y="346" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="21" font-weight="500" fill="#5be7a9">costs under 1¢</text>
+      <text x="907" y="348" text-anchor="middle" font-family="Space Grotesk, sans-serif" font-size="30" font-weight="700" fill="#5be7a9">47k tokens</text>
+    </svg>
+
+    <div class="steps">
+      <div class="step"><span class="num">1</span><b>You come back</b><span class="cap">after the 1-hour cache expired</span></div>
+      <div class="step"><span class="num">2</span><b>Haiku summarizes</b><span class="cap">the older part of the conversation</span></div>
+      <div class="step"><span class="num">3</span><b>Your message goes out</b><span class="cap">on the small version</span></div>
+    </div>
+  </div>
+
+  <div class="cost">
+    <div class="cost-head">
+      <h2>What your first message back costs</h2>
+      <small>Claude Sonnet 5.5 · 1-hour cache</small>
+    </div>
+    <div class="row">
+      <div class="lab"><b>Without</b></div>
+      <div class="bar"><div class="fill ember">re-caches all 122k tokens</div></div>
+      <div class="val e">$0.49</div>
+    </div>
+    <div class="row">
+      <div class="lab"><b>With</b> pi-cold-compact</div>
+      <div class="bar"><div class="fill haiku"></div><div class="fill mint">re-caches 47k</div></div>
+      <div class="val m">$0.20</div>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><span class="pre">in my test</span><div class="big" style="color:var(--mint)">−60%</div><p>a 122k-token conversation</p></div>
+    <div class="stat"><span class="pre">up to</span><div class="big" style="color:var(--ice)">−80%</div><p>a 350k-token conversation</p></div>
+    <div class="stat"><span class="pre">never reopened</span><div class="big">$0</div><p>nothing runs while you're away</p></div>
+  </div>
+
+  <div class="foot">
+    <div>
+      <div class="url">github.com/aaditya-v-more/pi-cold-compact</div>
+      <div class="fine">Anthropic API list prices. −80%: 350k tokens on Claude Opus 5.5 (Sonnet 5.5: −75%).</div>
+    </div>
+    <div class="lic">MIT licensed<br>for the Pi coding agent</div>
+  </div>
+</div>
+</body>
+</html>
