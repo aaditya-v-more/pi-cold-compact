@@ -47,7 +47,7 @@ The card is kept in the session as a custom entry, which never reaches the model
 The smaller jobs also tell you when they act:
 
 ```text
-pi-cold-compact: 2 models now auto-compact at 350k tokens, from the next session
+pi-cold-compact: 1008 models now auto-compact at 400k tokens, 92 models back on Pi's own compaction threshold, from the next session
 pi-cold-compact: a request was labelled sdk-cli; it went out as claude-desktop. Shown once per session.
 ```
 
@@ -69,7 +69,7 @@ In `~/.pi/agent/settings.json`, under `coldCompact`. Every field is optional.
 {
   "coldCompact": {
     "minTokens": 100000,
-    "capTokens": 350000,
+    "capTokens": 400000,
     "label": "claude-desktop",
     "fallbackModel": "anthropic/claude-haiku-5-5"
   }
@@ -82,7 +82,7 @@ In `~/.pi/agent/settings.json`, under `coldCompact`. Every field is optional.
 | `fallbackModel` | `""` (off) | The model that writes a summary the cache can't serve, as `provider/model`. It runs Pi's own compaction on that model, at its lowest thinking level, if Pi has credentials for it and its window holds the request. Otherwise, or when it's the session's own model, Pi's compaction runs on the session's model. |
 | `warmSummary` | `true` | Write summaries from the warm cache. `false` sends every compaction to `fallbackModel`. |
 | `longCache` | `true` | Ask for the 1-hour cache in interactive sessions (`PI_CACHE_RETENTION=long`). Headless runs keep 5 minutes, also when they inherit the variable from an interactive session. A `PI_CACHE_RETENTION` you set yourself is left alone. |
-| `capTokens` | `0` (off) | Compact every model at this size. Pi's threshold is relative (the model's window minus `compaction.reserveTokens`), so this writes a per-model `reserveTokens` into `compaction.modelOverrides` for each model with a larger window. New models are picked up at the next session start or model switch. |
+| `capTokens` | `0` (off) | Compact every model at this size. Pi's threshold is relative (the model's window minus `compaction.reserveTokens`), so this writes a per-model `reserveTokens` into `compaction.modelOverrides` for each model with a larger window. New models are picked up at the next session start or model switch. When the cap goes up past a model's window, or is turned off, the overrides it wrote for the earlier cap are taken back, so Pi's own threshold applies to those models again; other overrides are left alone. The cap they were written for is kept in `~/.pi/agent/cold-compact-cap.json`. |
 | `label` | `""` (off) | The client label for the billing header that `@gotgenes/pi-anthropic-auth` adds to each Anthropic request. Just before a request is sent, any other label there is rewritten to this one. It's plain text, outside the header's hashes, so the request stays valid. Only the header is read, so a long conversation adds nothing to the check. |
 
 Why 100k: after a compaction, a typical session keeps about 40k tokens (the system prompt and tools, the summary, and the last 20k tokens, which Pi keeps as they are). Below 100k the saving is small, and the summary loses detail.

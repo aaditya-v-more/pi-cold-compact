@@ -374,30 +374,74 @@ export function describeCard(card: ColdCompactCard): { title: string; detail: st
 
 // Same size cap on every model
 
-function syncCap(ctx: ExtensionContext, cap: number): number {
-	const path = join(getAgentDir(), "settings.json");
+type Overrides = Record<string, Record<string, unknown>>;
+type Windowed = { provider: string; id: string; contextWindow: number };
+/** The cap the overrides were last written for, beside settings.json. */
+const CAP_FILE = "cold-compact-cap.json";
+
+function writeJson(path: string, value: unknown): void {
+	const tmp = `${path}.tmp-${process.pid}`;
+	writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+	renameSync(tmp, path);
+}
+
+/**
+ * The cap the overrides were last written for: an override this extension wrote puts its model's threshold exactly
+ * there. Up to 0.4.0 it wasn't kept, so with the cap on it is the threshold most overrides put their model at.
+ */
+function lastCap(dir: string, overrides: Overrides, models: Windowed[], cap: number): number | undefined {
+	try {
+		const kept = JSON.parse(readFileSync(join(dir, CAP_FILE), "utf8")).capTokens;
+		if (typeof kept === "number") return kept;
+	} catch {
+		// Not kept yet.
+	}
+	if (cap <= 0) return undefined;
+	const counts = new Map<number, number>();
+	for (const m of models) {
+		const reserve = overrides[modelRef(m)]?.reserveTokens;
+		if (typeof reserve !== "number" || reserve <= 0 || m.contextWindow <= reserve) continue;
+		counts.set(m.contextWindow - reserve, (counts.get(m.contextWindow - reserve) ?? 0) + 1);
+	}
+	let found: [number, number] | undefined;
+	for (const entry of counts) if (!found || entry[1] > found[1]) found = entry;
+	return found?.[0];
+}
+
+/**
+ * Gives every model with a larger window than `cap` the reserveTokens override that makes Pi compact it at `cap`, and
+ * takes back the overrides written for an earlier cap that no longer apply (the cap went up past the model's window,
+ * or is off): Pi's own threshold applies to those again. Overrides of anyone else's are left alone.
+ */
+export function syncCap(dir: string, models: Windowed[], cap: number): { capped: number; released: number } {
+	const path = join(dir, "settings.json");
 	const settings = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 	settings.compaction ??= {};
-	const overrides: Record<string, Record<string, unknown>> = (settings.compaction.modelOverrides ??= {});
+	const overrides: Overrides = (settings.compaction.modelOverrides ??= {});
+	const previous = lastCap(dir, overrides, models, cap);
 
-	const models = [...ctx.modelRegistry.getAll()];
-	if (ctx.model) models.push(ctx.model);
-
-	let changed = 0;
+	let capped = 0;
+	let released = 0;
+	const seen = new Set<string>();
 	for (const m of models) {
-		if (!m?.contextWindow || m.contextWindow <= cap) continue;
-		const key = `${m.provider}/${m.id}`;
-		const reserve = m.contextWindow - cap;
-		if (overrides[key]?.reserveTokens === reserve) continue;
-		overrides[key] = { ...(overrides[key] ?? {}), reserveTokens: reserve };
-		changed++;
+		const key = modelRef(m);
+		if (!m.contextWindow || seen.has(key)) continue;
+		seen.add(key);
+		const reserve = overrides[key]?.reserveTokens;
+		if (cap > 0 && m.contextWindow > cap) {
+			if (reserve === m.contextWindow - cap) continue;
+			overrides[key] = { ...(overrides[key] ?? {}), reserveTokens: m.contextWindow - cap };
+			capped++;
+		} else if (previous !== undefined && previous > 0 && reserve === m.contextWindow - previous) {
+			const { reserveTokens: _, ...rest } = overrides[key];
+			if (Object.keys(rest).length > 0) overrides[key] = rest;
+			else delete overrides[key];
+			released++;
+		}
 	}
-	if (changed > 0) {
-		const tmp = `${path}.tmp-${process.pid}`;
-		writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
-		renameSync(tmp, path);
-	}
-	return changed;
+	if (capped + released > 0) writeJson(path, settings);
+	if (previous !== cap && (cap > 0 || previous !== undefined)) writeJson(join(dir, CAP_FILE), { capTokens: cap });
+	return { capped, released };
 }
 
 // Client label
@@ -600,13 +644,16 @@ export default function (pi: ExtensionAPI) {
 
 	const syncCapAndReport = (ctx: ExtensionContext) => {
 		const { capTokens } = readSettings(pi);
-		if (capTokens <= 0) return;
 		try {
-			const changed = syncCap(ctx, capTokens);
-			if (changed > 0 && ctx.hasUI) {
-				const models = changed === 1 ? "1 model" : `${changed} models`;
-				ctx.ui.notify(`pi-cold-compact: ${models} now auto-compact at ${formatTokens(capTokens)} tokens, from the next session`, "info");
-			}
+			const models: Windowed[] = [...ctx.modelRegistry.getAll()];
+			if (ctx.model) models.push(ctx.model);
+			const { capped, released } = syncCap(getAgentDir(), models, capTokens);
+			const count = (n: number) => (n === 1 ? "1 model" : `${n} models`);
+			const said = [
+				capped > 0 ? `${count(capped)} now auto-compact at ${formatTokens(capTokens)} tokens` : "",
+				released > 0 ? `${count(released)} back on Pi's own compaction threshold` : "",
+			].filter(Boolean);
+			if (said.length > 0 && ctx.hasUI) ctx.ui.notify(`pi-cold-compact: ${said.join(", ")}, from the next session`, "info");
 		} catch (error) {
 			if (ctx.hasUI) ctx.ui.notify(`pi-cold-compact couldn't update the compaction overrides: ${(error as Error).message}`, "error");
 		}

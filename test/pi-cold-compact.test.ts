@@ -1,6 +1,6 @@
 // Every job of the extension, against a stand-in Pi: node --import ./test/register.mjs --test test/*.test.ts
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -430,6 +430,59 @@ describe("same size cap on every model", () => {
 		await emit("session_start", { type: "session_start" }, s.ctx);
 		assert.equal(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides["anthropic/claude-sonnet-5-5"].reserveTokens, 650_000);
 		assert.deepEqual(s.notices, [["pi-cold-compact: 1 model now auto-compact at 350k tokens, from the next session", "info"]]);
+	});
+
+	// The overrides written for a 350k cap, a user's own on Haiku 4.5, and a 400k-window model.
+	const capFile = join(agentDir, "cold-compact-cap.json");
+	const wide = [...models, { provider: "openai", id: "gpt-5", contextWindow: 400_000 }];
+	const at350k = () =>
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				compaction: {
+					modelOverrides: {
+						"anthropic/claude-opus-5-5": { keepRecentTokens: 20_000, reserveTokens: 650_000 },
+						"anthropic/claude-sonnet-5-5": { reserveTokens: 650_000 },
+						"openai/gpt-5": { reserveTokens: 50_000 },
+						"anthropic/claude-haiku-4-5": { reserveTokens: 30_000 },
+					},
+				},
+			}),
+		);
+	const raised = {
+		"anthropic/claude-opus-5-5": { keepRecentTokens: 20_000, reserveTokens: 600_000 },
+		"anthropic/claude-sonnet-5-5": { reserveTokens: 600_000 },
+		"anthropic/claude-haiku-4-5": { reserveTokens: 30_000 },
+	};
+
+	test("takes back the overrides of an earlier cap when the cap goes up, and leaves anyone else's", async () => {
+		writeFileSync(capFile, JSON.stringify({ capTokens: 350_000 }));
+		at350k();
+		const { emit } = load({ coldCompact: { capTokens: 400_000 } });
+		const s = session({ models: wide });
+		await emit("session_start", { type: "session_start" }, s.ctx);
+		assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides, raised);
+		assert.deepEqual(s.notices, [["pi-cold-compact: 2 models now auto-compact at 400k tokens, 1 model back on Pi's own compaction threshold, from the next session", "info"]]);
+		assert.deepEqual(JSON.parse(readFileSync(capFile, "utf8")), { capTokens: 400_000 });
+	});
+
+	test("finds the earlier cap from the overrides when nothing kept it", async () => {
+		rmSync(capFile, { force: true });
+		at350k();
+		const { emit } = load({ coldCompact: { capTokens: 400_000 } });
+		await emit("session_start", { type: "session_start" }, session({ models: wide }).ctx);
+		assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides, raised);
+	});
+
+	test("takes its overrides back when the cap is turned off", async () => {
+		const { emit } = load({ coldCompact: { capTokens: 0 } });
+		const s = session({ models: wide });
+		await emit("session_start", { type: "session_start" }, s.ctx);
+		assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides, {
+			"anthropic/claude-opus-5-5": { keepRecentTokens: 20_000 },
+			"anthropic/claude-haiku-4-5": { reserveTokens: 30_000 },
+		});
+		assert.deepEqual(s.notices, [["pi-cold-compact: 2 models back on Pi's own compaction threshold, from the next session", "info"]]);
 	});
 
 	test("is off by default", async () => {
