@@ -74,7 +74,7 @@ In `~/.pi/agent/settings.json`, under `coldCompact`. Every field is optional.
 |---|---|---|
 | `minTokens` | `100000` | Compact on return only above this many tokens of context. `0` turns it off. |
 | `capTokens` | `0` (off) | Compact every model at this size. Pi's threshold is relative (the model's window minus `compaction.reserveTokens`), so this writes a per-model `reserveTokens` into `compaction.modelOverrides` for each model with a larger window. New models are picked up at the next session start or model switch. |
-| `label` | `""` (off) | The client label for the billing header that `@gotgenes/pi-anthropic-auth` adds to each Anthropic request. Just before a request is sent, an `sdk-*` label there is rewritten to this one. It's plain text, outside the header's hashes, so the request stays valid. |
+| `label` | `""` (off) | The client label for the billing header that `@gotgenes/pi-anthropic-auth` adds to each Anthropic request. Just before a request is sent, any other label there is rewritten to this one. It's plain text, outside the header's hashes, so the request stays valid. Only the header is read, where pi-anthropic-auth puts it (at the start of a thread follow-up, after the messages otherwise), so a long conversation adds nothing to the check. |
 
 Why 100k: after a compaction, a typical session keeps about 40k tokens (the system prompt and tools, the summary, and the last 20k tokens, which Pi keeps as they are). Below 100k the saving is small, and the summary loses detail.
 

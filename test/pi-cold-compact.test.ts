@@ -274,15 +274,64 @@ describe("client label", () => {
 		assert.match(sent[0].body!, /cc_entrypoint=claude-desktop;/);
 	});
 
-	test("leaves other labels and other requests alone, and says nothing", async () => {
+	test("rewrites any other label too, not only sdk-*", async () => {
+		const { emit } = load({ coldCompact: { label: "claude-desktop" } });
+		const s = session({ mode: "rpc" });
+		await emit("session_start", { type: "session_start" }, s.ctx);
+		sent.length = 0;
+		await fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: body("cli") });
+		assert.equal(sent[0].body, body("claude-desktop"));
+		assert.match(s.notices[0][0], /labelled cli; it went out as claude-desktop/);
+	});
+
+	test("finds the header at the start of a thread follow-up, where pi-anthropic-auth splices it", async () => {
+		const { emit } = load({ coldCompact: { label: "claude-desktop" } });
+		await emit("session_start", { type: "session_start" }, session().ctx);
+		sent.length = 0;
+		const rest = JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: "next" }], thread: { type: "continue", previous_message_id: "msg_1" } });
+		const followUp = (label: string) => `{"system":[${JSON.stringify({ type: "text", text: header(label) })}],${rest.slice(1)}`;
+		await fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: followUp("sdk-cli") });
+		assert.equal(sent[0].body, followUp("claude-desktop"));
+	});
+
+	test("rewrites the header after the messages and leaves the conversation's own text alone", async () => {
+		const { emit } = load({ coldCompact: { label: "claude-desktop" } });
+		await emit("session_start", { type: "session_start" }, session().ctx);
+		sent.length = 0;
+		const full = (label: string) =>
+			JSON.stringify({
+				model: "claude-sonnet-5-5",
+				messages: [{ role: "user", content: [{ type: "text", text: `what does ${header("sdk-cli")} mean?` }] }],
+				max_tokens: 32_000,
+				stream: true,
+				system: [{ type: "text", text: header(label) }, { type: "text", text: "You are a coding agent." }],
+				tools: [{ name: "read", input_schema: { type: "object" } }],
+			});
+		await fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: full("sdk-cli") });
+		assert.equal(sent[0].body, full("claude-desktop"));
+	});
+
+	test("still finds a header laid out some other way", async () => {
+		const { emit } = load({ coldCompact: { label: "claude-desktop" } });
+		await emit("session_start", { type: "session_start" }, session().ctx);
+		sent.length = 0;
+		const reordered = (label: string) => JSON.stringify({ model: "claude-sonnet-5-5", messages: [], system: [{ text: header(label), type: "text" }] });
+		await fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: reordered("sdk-cli") });
+		assert.equal(sent[0].body, reordered("claude-desktop"));
+	});
+
+	test("leaves a request already labelled, and requests to other services, alone, and says nothing", async () => {
 		const { emit } = load({ coldCompact: { label: "claude-desktop" } });
 		const s = session();
 		await emit("session_start", { type: "session_start" }, s.ctx);
 		sent.length = 0;
-		await fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: body("claude-desktop") });
+		await fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: body("claude-desktop"), headers: { "content-length": "123" } });
+		await fetch("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: body("sdk-cli") });
 		await fetch("https://example.com/", { method: "POST", body: "sdk-cli is just text here" });
 		assert.equal(sent[0].body, body("claude-desktop"));
-		assert.equal(sent[1].body, "sdk-cli is just text here");
+		assert.equal(new Headers(sent[0].init!.headers).get("content-length"), "123", "a body left as it was keeps its length");
+		assert.equal(sent[1].body, body("sdk-cli"));
+		assert.equal(sent[2].body, "sdk-cli is just text here");
 		assert.deepEqual(s.notices, []);
 	});
 

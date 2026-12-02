@@ -1,6 +1,6 @@
 {
   "name": "pi-cold-compact",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compacts a large Pi conversation when you come back to it after its prompt cache has expired",
   "keywords": [
     "pi-package",

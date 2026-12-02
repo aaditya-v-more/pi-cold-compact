@@ -31,7 +31,11 @@ type Model = NonNullable<ExtensionContext["model"]>;
 type Settings = { minTokens: number; capTokens: number; label: string };
 
 const DEFAULTS: Settings = { minTokens: 100_000, capTokens: 0, label: "" };
-const SDK_LABEL = /(x-anthropic-billing-header: [^"]*?cc_entrypoint=)(sdk-[^;"\\\s]*)/g;
+// pi-anthropic-auth's billing block as JSON, first in `system`: a thread follow-up starts with it,
+// any other request has it after its messages, so neither needs the conversation read.
+const BILLING_BLOCK = '"system":[{"type":"text","text":"x-anthropic-billing-header: ';
+const ENTRYPOINT = /(cc_entrypoint=)([^;"\\\s]*)/;
+const ANY_ENTRYPOINT = /(x-anthropic-billing-header: [^"]*?cc_entrypoint=)([^;"\\\s]*)/g;
 // Shared by every copy of this module in the process: a /reload loads a new copy, but fetch is wrapped once.
 const GUARDED = Symbol.for("pi-cold-compact.label-guard");
 const LABEL = Symbol.for("pi-cold-compact.label");
@@ -206,28 +210,56 @@ function guardLabels(): void {
 	if (!inner || inner[GUARDED]) return;
 	const guarded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 		const label = (globalThis as Shared)[LABEL];
-		if (!label) return inner(input, init);
-		const relabel = (body: string) =>
-			body.replace(SDK_LABEL, (_match, head: string, from: string) => {
-				(globalThis as Shared)[LABEL_NOTICE]?.(from, label);
-				return `${head}${label}`;
-			});
-		if (typeof init?.body === "string" && init.body.includes("cc_entrypoint=sdk-")) {
-			const headers = new Headers(init.headers);
-			headers.delete("content-length");
-			init = { ...init, body: relabel(init.body), headers };
+		if (!label || !toMessagesApi(input)) return inner(input, init);
+		if (typeof init?.body === "string") {
+			const body = relabel(init.body, label);
+			if (body !== init.body) {
+				const headers = new Headers(init.headers);
+				headers.delete("content-length");
+				init = { ...init, body, headers };
+			}
 		} else if (init?.body == null && input instanceof Request && input.body) {
 			const text = await input.clone().text();
-			if (text.includes("cc_entrypoint=sdk-")) {
+			const body = relabel(text, label);
+			if (body !== text) {
 				const headers = new Headers(input.headers);
 				headers.delete("content-length");
-				input = new Request(input, { body: relabel(text), headers });
+				input = new Request(input, { body, headers });
 			}
 		}
 		return inner(input, init);
 	};
 	(guarded as typeof guarded & { [GUARDED]?: true })[GUARDED] = true;
 	globalThis.fetch = guarded as typeof fetch;
+}
+
+/** Only a Messages API request carries a billing header; the rest are never read. */
+function toMessagesApi(input: RequestInfo | URL): boolean {
+	const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+	return url.includes("/v1/messages");
+}
+
+/** `body` with its billing header's entrypoint set to `label`, or `body` itself when it already is. */
+function relabel(body: string, label: string): string {
+	const said = (from: string) => (globalThis as Shared)[LABEL_NOTICE]?.(from, label);
+	const at = body.startsWith(BILLING_BLOCK, 1) ? 1 : body.lastIndexOf(BILLING_BLOCK);
+	if (at >= 0) {
+		const start = at + BILLING_BLOCK.length;
+		const end = body.indexOf('"', start);
+		const found = end < 0 ? null : ENTRYPOINT.exec(body.slice(start, end));
+		if (found) {
+			if (found[2] === label) return body;
+			said(found[2]);
+			const from = start + found.index + found[1].length;
+			return body.slice(0, from) + label + body.slice(from + found[2].length);
+		}
+	}
+	// A header laid out some other way is still found, by reading the whole body.
+	return body.replace(ANY_ENTRYPOINT, (match, head: string, from: string) => {
+		if (from === label) return match;
+		said(from);
+		return `${head}${label}`;
+	});
 }
 
 export default function (pi: ExtensionAPI) {
