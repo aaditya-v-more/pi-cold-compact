@@ -13,9 +13,9 @@
 // - label: the client label pi-anthropic-auth puts in Anthropic's billing header, rewritten just before a request is
 //   sent. It is plain text there, outside the header's hashes, so the request stays valid.
 //
-// A cold compaction gets a notice while it runs and a card in the transcript once it is done (RPC clients such as
-// T3 Code get a second notice instead). Every compaction this extension handles adds one line to
-// ~/.pi/agent/cold-compact.jsonl: which path wrote the summary, and why the cache couldn't be used where it wasn't.
+// A cold compaction shows only what Pi shows for any compaction: its status while it runs, then the summary. Every
+// compaction this extension handles adds one line to ~/.pi/agent/cold-compact.jsonl: which path wrote the summary,
+// why the cache couldn't be used where it wasn't, and for a cold compaction how long ago the cache expired.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
@@ -31,7 +31,6 @@ import {
 	type SessionBeforeCompactEvent,
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Text } from "@earendil-works/pi-tui";
 import { fallbackFit, fallbackNeedTokens, parseModelRef, thinkingReserve } from "./fallback-summary.ts";
 import {
 	checkpointSummary,
@@ -62,8 +61,6 @@ const ANY_ENTRYPOINT = /(x-anthropic-billing-header: [^"]*?cc_entrypoint=)([^;"\
 const GUARDED = Symbol.for("pi-cold-compact.label-guard");
 const LABEL = Symbol.for("pi-cold-compact.label");
 const LABEL_NOTICE = Symbol.for("pi-cold-compact.label-notice");
-/** The custom entry type of the transcript card. Custom entries never reach the model. */
-const CARD = "pi-cold-compact";
 /** Set beside PI_CACHE_RETENTION when this extension set it, so a value set by hand is told apart. */
 const RETENTION_MARKER = "PI_COLD_COMPACT_RETENTION";
 const LONG_CACHE_OWNER = Symbol.for("pi-cold-compact.long-cache-owner");
@@ -87,20 +84,6 @@ function readSettings(pi: ExtensionAPI): Settings {
 function formatTokens(tokens: number): string {
 	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
 	return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
-}
-
-function formatAgo(ms: number): string {
-	const minutes = Math.floor(ms / 60_000);
-	if (minutes < 1) return "less than a minute";
-	if (minutes < 60) return `${minutes} min`;
-	const hours = Math.floor(minutes / 60);
-	if (hours >= 48) return `${Math.floor(hours / 24)} days`;
-	return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
-}
-
-function formatCost(cost: number): string {
-	if (cost >= 0.01) return `$${cost.toFixed(2)}`;
-	return cost > 0 ? `$${cost.toFixed(4)}` : "$0";
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -329,49 +312,6 @@ function trace(record: Record<string, unknown>): void {
 const usageRecord = (usage: Usage | undefined) =>
 	usage && { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output, cost: usage.cost?.total };
 
-// The card
-
-/** What one cold compaction did. Kept in the session as a custom entry, so it shows again on resume. */
-export type ColdCompactCard = {
-	/** How long before the compaction the prompt cache had expired, in milliseconds. */
-	expiredAgo: number;
-	tokensBefore: number;
-	/** Pi's estimate of the context after the compaction. */
-	tokensAfter?: number;
-	/** The model that wrote the summary, as "provider/id", where it is known. */
-	summarizer?: string;
-	/** The summary request's usage: tokens in, tokens out, and its cost where Pi knows the price. */
-	summary?: { input: number; output: number; cost?: number };
-	seconds: number;
-	/** Set when the compaction failed: the message then went out on the whole conversation. */
-	error?: string;
-};
-
-function isCard(data: unknown): data is ColdCompactCard {
-	const card = data as Partial<ColdCompactCard> | undefined;
-	return !!card && typeof card.expiredAgo === "number" && typeof card.tokensBefore === "number" && typeof card.seconds === "number";
-}
-
-/** The card's two lines: what happened and when the cache expired, then the numbers. */
-export function describeCard(card: ColdCompactCard): { title: string; detail: string; failed: boolean } {
-	const expired = `the prompt cache expired ${formatAgo(card.expiredAgo)} ago`;
-	if (card.error) {
-		return {
-			title: `Cold compact failed · ${expired}`,
-			detail: `${card.error.replace(/\.$/, "")}. This message went out on the whole conversation (${formatTokens(card.tokensBefore)} tokens).`,
-			failed: true,
-		};
-	}
-	const parts = [`${formatTokens(card.tokensBefore)} → ${card.tokensAfter === undefined ? "?" : formatTokens(card.tokensAfter)} tokens`];
-	if (card.summarizer) parts.push(`summary by ${card.summarizer}`);
-	if (card.summary) {
-		const cost = card.summary.cost === undefined ? "" : `, ${formatCost(card.summary.cost)}`;
-		parts.push(`${formatTokens(card.summary.input)} in, ${formatTokens(card.summary.output)} out${cost}`);
-	}
-	parts.push(`${card.seconds.toFixed(1)} s`);
-	return { title: `Cold compact · ${expired}`, detail: parts.join(" · "), failed: false };
-}
-
 // Same size cap on every model
 
 type Overrides = Record<string, Record<string, unknown>>;
@@ -517,15 +457,6 @@ export default function (pi: ExtensionAPI) {
 		// Settings not readable yet: session_start sets it before any request.
 	}
 
-	pi.registerEntryRenderer<ColdCompactCard>(CARD, (entry, _options, theme) => {
-		if (!isCard(entry.data)) return undefined;
-		const { title, detail, failed } = describeCard(entry.data);
-		const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
-		box.addChild(new Text(theme.fg(failed ? "warning" : "accent", theme.bold(`❄ ${title}`)), 0, 0));
-		box.addChild(new Text(theme.fg(failed ? "warning" : "muted", detail), 0, 0));
-		return box;
-	});
-
 	// The last request on the session's model, for a warm summary: the transcript the context hooks saw, then its body.
 	let pending: AgentMessage[] | undefined;
 	let captured: CapturedRequest | undefined;
@@ -540,11 +471,10 @@ export default function (pi: ExtensionAPI) {
 		captured = { transcript, payload: event.payload, provider: model.provider, model: model.id };
 	});
 
-	// Set while a cold compaction runs: who wrote the summary, and whether an extension did (session_compact).
-	let running: { fromExtension?: boolean; by?: string } | undefined;
-	pi.on("session_compact", (event) => {
+	// Set while a cold compaction runs: how long ago the cache expired, for the trace.
+	let cold: { expiredAgo: number } | undefined;
+	pi.on("session_compact", () => {
 		captured = undefined;
-		if (running) running.fromExtension = event.fromExtension;
 	});
 
 	// Every compaction: from the warm cache where it can be proved to repeat the last request, else by the fallback
@@ -558,6 +488,7 @@ export default function (pi: ExtensionAPI) {
 				trigger: event.reason,
 				model: ctx.model && modelRef(ctx.model),
 				tokensBefore: event.preparation.tokensBefore,
+				...(cold && { cold: true, cacheExpiredSecondsAgo: Math.round(cold.expiredAgo / 1000) }),
 				outcome,
 				...details,
 				seconds: (Date.now() - started) / 1000,
@@ -574,7 +505,6 @@ export default function (pi: ExtensionAPI) {
 				return { cancel: true };
 			}
 			if ("result" in warm) {
-				if (running) running.by = warm.by;
 				log("warm", { usage: usageRecord(warm.usage) });
 				return warm.result;
 			}
@@ -587,7 +517,6 @@ export default function (pi: ExtensionAPI) {
 			return { cancel: true };
 		}
 		if ("result" in fallback) {
-			if (running) running.by = fallback.by;
 			log("fallback", { ...why, by: fallback.by, usage: usageRecord(fallback.usage) });
 			return fallback.result;
 		}
@@ -607,37 +536,27 @@ export default function (pi: ExtensionAPI) {
 		const tokens = contextTokens(ctx);
 		if (tokens === undefined || tokens <= minTokens) return { action: "continue" };
 
+		// Pi shows the compaction as it shows any other, and an error if it fails. The message goes out either way,
+		// after a failure on the whole conversation.
 		const expiredAgo = Date.now() - expiry;
-		ctx.ui.notify(
-			`❄ The prompt cache expired ${formatAgo(expiredAgo)} ago: compacting ${formatTokens(tokens)} tokens before your message goes out…`,
-			"info",
-		);
 		const started = Date.now();
-		const run: { fromExtension?: boolean; by?: string } = {};
-		running = run;
+		cold = { expiredAgo };
 		const outcome = await new Promise<{ result?: CompactionResult; error?: Error }>((resolve) =>
 			ctx.compact({ onComplete: (result) => resolve({ result }), onError: (error) => resolve({ error }) }),
 		);
-		running = undefined;
-
-		const usage = outcome.result?.usage;
-		const by = run.by ?? (run.fromExtension === false && ctx.model ? modelRef(ctx.model) : undefined);
-		const card: ColdCompactCard = {
-			expiredAgo,
-			tokensBefore: outcome.result?.tokensBefore ?? tokens,
-			tokensAfter: outcome.result?.estimatedTokensAfter,
-			summarizer: outcome.result ? by : undefined,
-			summary: usage ? { input: usage.input + usage.cacheRead + usage.cacheWrite, output: usage.output, cost: usage.cost?.total } : undefined,
-			seconds: (Date.now() - started) / 1000,
-			error: outcome.error ? outcome.error.message || String(outcome.error) : undefined,
-		};
-		// The card stays in the session (custom entries never reach the model). The terminal UI draws it;
-		// other clients get it as a notice. Never hold the message back: without the compaction it still
-		// goes out, on the whole conversation.
-		pi.appendEntry(CARD, card);
-		if (ctx.mode !== "tui") {
-			const { title, detail, failed } = describeCard(card);
-			ctx.ui.notify(`❄ ${title} · ${detail}`, failed ? "warning" : "info");
+		cold = undefined;
+		if (outcome.error) {
+			trace({
+				session: ctx.sessionManager.getSessionId(),
+				trigger: "cold",
+				model: ctx.model && modelRef(ctx.model),
+				tokensBefore: tokens,
+				cold: true,
+				cacheExpiredSecondsAgo: Math.round(expiredAgo / 1000),
+				outcome: "failed",
+				error: errorText(outcome.error),
+				seconds: (Date.now() - started) / 1000,
+			});
 		}
 		return { action: "continue" };
 	});

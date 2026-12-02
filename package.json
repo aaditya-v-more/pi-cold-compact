@@ -1,6 +1,6 @@
 {
   "name": "pi-cold-compact",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Keeps a long Pi conversation cheap around its prompt cache: summaries from the warm cache, a cheaper model when it is gone, and a compaction before your message when you come back after it expired",
   "keywords": [
     "pi-package",

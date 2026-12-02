@@ -19,7 +19,7 @@ const agentDir = mkdtempSync(join(tmpdir(), "pi-cold-compact-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 delete process.env.PI_CACHE_RETENTION;
 
-const { default: extension, applyRetention, cacheExpiry, describeCard } = await import("../index.ts");
+const { default: extension, applyRetention, cacheExpiry } = await import("../index.ts");
 
 const OWNER = Symbol.for("pi-cold-compact.long-cache-owner");
 // A session_start asks for the 1-hour cache: every test starts again on Pi's default.
@@ -34,7 +34,6 @@ const SONNET = { provider: "anthropic", id: "claude-sonnet-5-5", api: "anthropic
 const OPUS = { provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages", contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 300, long: 3600 } };
 const HAIKU_MODEL = { provider: "anthropic", id: "claude-haiku-5-5", api: "anthropic-messages", contextWindow: 1_000_000, maxTokens: 64_000, promptCache: { short: 300, long: 3600 } };
 const HAIKU = "anthropic/claude-haiku-5-5";
-const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text };
 
 function answer(model: typeof SONNET, at: number, stopReason = "stop") {
 	return {
@@ -44,6 +43,11 @@ function answer(model: typeof SONNET, at: number, stopReason = "stop") {
 }
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
+
+/** The last line of ~/.pi/agent/cold-compact.jsonl. */
+function lastTrace(): Record<string, any> {
+	return JSON.parse(readFileSync(join(agentDir, "cold-compact.jsonl"), "utf8").trim().split("\n").at(-1)!);
+}
 
 /** Loads the extension into a stand-in Pi with these settings. */
 function load(settings: Record<string, unknown>) {
@@ -182,60 +186,42 @@ describe("cacheExpiry", () => {
 });
 
 describe("compacting when you come back", () => {
-	test("compacts first, tells you while it runs, and leaves a card in the terminal transcript", async () => {
-		const run = coldReturn("tui", throughHandler);
-		assert.deepEqual(await run.emit("input", { source: "interactive", text: "hi" }, run.ctx), { action: "continue" });
-		assert.equal(run.compactions(), 1);
-		assert.equal(run.notices.length, 1, "the terminal gets the notice while it runs, and the card afterwards");
-		assert.match(run.notices[0][0], /^❄ The prompt cache expired 7 min ago: compacting 123k tokens before your message goes out…$/);
-		assert.equal(run.notices[0][1], "info");
-		assert.equal(run.entries.length, 1);
-		assert.equal(run.entries[0].customType, "pi-cold-compact");
-		const card = run.entries[0].data;
-		assert.equal(card.tokensBefore, 122_565);
-		assert.equal(card.tokensAfter, 47_168);
-		assert.equal(card.summarizer, HAIKU);
-		assert.deepEqual(card.summary, { input: 76_710, output: 776, cost: 0.0081 });
-		assert.equal(card.error, undefined);
-		assert.ok(card.expiredAgo >= 7 * MINUTE && card.expiredAgo < 8 * MINUTE);
+	test("compacts first, and leaves showing it to Pi: no notice, no card", async () => {
+		for (const mode of ["tui", "rpc"]) {
+			const run = coldReturn(mode, throughHandler);
+			assert.deepEqual(await run.emit("input", { source: mode === "tui" ? "interactive" : "rpc", text: "hi" }, run.ctx), { action: "continue" });
+			assert.equal(run.compactions(), 1);
+			assert.deepEqual(run.notices, [], `${mode}: Pi's own compaction message is the only one`);
+			assert.deepEqual(run.entries, []);
+			assert.deepEqual([...run.renderers.keys()], []);
+		}
 	});
 
-	test("draws the card in the transcript", async () => {
-		const run = coldReturn("tui", throughHandler);
-		await run.emit("input", { source: "interactive", text: "hi" }, run.ctx);
-		const box = run.renderers.get("pi-cold-compact")!({ data: run.entries[0].data }, { expanded: false }, theme);
-		const [title, detail] = box.children.map((child: { text: string }) => child.text);
-		assert.equal(title, "❄ Cold compact · the prompt cache expired 7 min ago");
-		assert.match(detail, /^123k → 47k tokens · summary by anthropic\/claude-haiku-5-5 · 77k in, 776 out, \$0\.0081 · \d+\.\d s$/);
-		assert.equal(run.renderers.get("pi-cold-compact")!({ data: { junk: true } }, { expanded: false }, theme), undefined);
-	});
-
-	test("tells RPC clients such as T3 Code the result as a second notice", async () => {
+	test("records a cold compaction in the trace, with how long ago the cache expired", async () => {
 		const run = coldReturn("rpc", throughHandler);
 		await run.emit("input", { source: "rpc", text: "hi" }, run.ctx);
-		assert.equal(run.notices.length, 2);
-		assert.match(run.notices[1][0], /^❄ Cold compact · the prompt cache expired 7 min ago · 123k → 47k tokens · summary by anthropic\/claude-haiku-5-5 · 77k in, 776 out, \$0\.0081 · \d+\.\d s$/);
-		assert.equal(run.notices[1][1], "info");
-		assert.equal(run.entries.length, 1, "the card is kept in the session for when it is opened in the terminal");
+		const record = lastTrace();
+		assert.equal(record.outcome, "fallback");
+		assert.equal(record.by, HAIKU);
+		assert.equal(record.cold, true);
+		assert.ok(record.cacheExpiredSecondsAgo >= 7 * 60 && record.cacheExpiredSecondsAgo < 8 * 60);
 	});
 
-	test("names the session's model when Pi wrote the summary itself", async () => {
-		const run = coldReturn("rpc", (emit, ctx, { onComplete }) => {
-			void emit("session_compact", { fromExtension: false }, ctx).then(() => onComplete(SUMMARY));
-		});
-		await run.emit("input", { source: "rpc", text: "hi" }, run.ctx);
-		assert.equal(run.entries[0].data.summarizer, "anthropic/claude-sonnet-5-5");
-	});
-
-	test("sends the message anyway when the compaction fails, and says so", async () => {
+	test("sends the message anyway when the compaction fails, and records why", async () => {
 		const run = coldReturn("rpc", (_emit, _ctx, { onError }) => onError(new Error("its request failed: 529 overloaded")));
 		assert.deepEqual(await run.emit("input", { source: "rpc", text: "hi" }, run.ctx), { action: "continue" });
-		assert.equal(run.notices.length, 2);
-		assert.equal(run.notices[1][1], "warning");
-		assert.match(run.notices[1][0], /^❄ Cold compact failed · the prompt cache expired 7 min ago · its request failed: 529 overloaded\. This message went out on the whole conversation \(123k tokens\)\.$/);
-		assert.equal(run.entries[0].data.error, "its request failed: 529 overloaded");
-		const box = run.renderers.get("pi-cold-compact")!({ data: run.entries[0].data }, { expanded: false }, theme);
-		assert.equal(box.children[0].text, "❄ Cold compact failed · the prompt cache expired 7 min ago");
+		assert.deepEqual(run.notices, [], "Pi shows the error itself");
+		const record = lastTrace();
+		assert.equal(record.outcome, "failed");
+		assert.equal(record.trigger, "cold");
+		assert.equal(record.error, "its request failed: 529 overloaded");
+		assert.equal(record.tokensBefore, 122_565);
+	});
+
+	test("leaves /compact out of the cold records", async () => {
+		const run = coldReturn("rpc", throughHandler);
+		await new Promise((resolve, reject) => throughHandler(run.emit, run.ctx, { onComplete: resolve, onError: reject }));
+		assert.equal(lastTrace().cold, undefined);
 	});
 
 	const quiet: [string, Parameters<typeof session>[0], Record<string, unknown>?, Record<string, unknown>?][] = [
@@ -269,24 +255,9 @@ describe("compacting when you come back", () => {
 			const cold = session({ branch: [answer(SONNET, Date.now() - 61 * MINUTE)], tokens: 150_000, compact: ({ onComplete }) => onComplete(SUMMARY) });
 			await emit("input", { source: "interactive", text: "hi" }, cold.ctx);
 			assert.equal(cold.compactions(), 1);
-			assert.match(cold.notices[0][0], /expired 1 min ago/);
 		} finally {
 			delete process.env.PI_CACHE_RETENTION;
 		}
-	});
-});
-
-describe("describeCard", () => {
-	test("says what it knows", () => {
-		assert.deepEqual(describeCard({ expiredAgo: 90 * MINUTE, tokensBefore: 350_000, seconds: 4.04 }), {
-			title: "Cold compact · the prompt cache expired 1 h 30 min ago",
-			detail: "350k → ? tokens · 4.0 s",
-			failed: false,
-		});
-		assert.match(describeCard({ expiredAgo: 120 * MINUTE, tokensBefore: 1, seconds: 1 }).title, /expired 2 h ago$/);
-		assert.match(describeCard({ expiredAgo: 3 * 24 * 60 * MINUTE, tokensBefore: 1, seconds: 1 }).title, /expired 3 days ago$/);
-		assert.match(describeCard({ expiredAgo: 20_000, tokensBefore: 1, seconds: 1 }).title, /expired less than a minute ago$/);
-		assert.match(describeCard({ expiredAgo: 0, tokensBefore: 1_200_000, tokensAfter: 40_000, seconds: 1 }).detail, /^1\.2M → 40k tokens/);
 	});
 });
 

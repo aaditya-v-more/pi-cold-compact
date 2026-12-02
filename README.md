@@ -14,7 +14,7 @@ Keeps a long [Pi](https://pi.dev) conversation cheap around its prompt cache. Wh
 | The same, with `minTokens` or less | The message goes out as usual |
 | A session sits open, or you never come back to it | Nothing: it waits for your next message |
 | You send a message while Pi is still working | It's never held: it goes out with the run |
-| A compaction on return fails | The message still goes out, on the whole conversation, with a warning |
+| A compaction on return fails | The message still goes out, on the whole conversation, and Pi shows the error |
 | `pi -p`, JSON mode, subagents | No compaction on return, and the 5-minute cache. Only interactive sessions (the terminal UI, and RPC clients such as T3 Code) get both |
 
 ## Summaries from the warm cache
@@ -29,29 +29,18 @@ Pi records every active tool in the transcript, including the ones a tool hides 
 
 ## What you see
 
-When you come back after the cache expired, a notice while it compacts:
+A compaction on return looks like any other compaction: Pi's status while it runs, then the summary in the transcript, or Pi's error if it fails. T3 Code shows its "Context compacted" item. Nothing else is added. Pi's `notices.compactionCosts` setting adds what each compaction cost.
 
-```text
-❄ The prompt cache expired 12 min ago: compacting 122k tokens before your message goes out…
-```
-
-Once the summary is written, a card in the transcript, just above your message:
-
-```text
-❄ Cold compact · the prompt cache expired 12 min ago
-122k → 47k tokens · summary by anthropic/claude-haiku-5-5 · 77k in, 776 out, $0.0081 · 3.1 s
-```
-
-The card is kept in the session as a custom entry, which never reaches the model, so it's still there when you reopen the session. RPC clients don't draw extension cards, so there the same two lines arrive as a second notice. T3 Code shows both notices in the thread.
-
-The smaller jobs also tell you when they act:
+The smaller jobs tell you when they act:
 
 ```text
 pi-cold-compact: 1008 models now auto-compact at 400k tokens, 92 models back on Pi's own compaction threshold, from the next session
 pi-cold-compact: a request was labelled sdk-cli; it went out as claude-desktop. Shown once per session.
 ```
 
-Other compactions show nothing of their own. Pi's `notices.compactionCosts` setting adds the cost of every compaction to the transcript. Every compaction this extension handles adds a line to `~/.pi/agent/cold-compact.jsonl`: whether it was `warm`, `fallback` or left to Pi (`pi`), why the cache couldn't be used, and the summary's tokens and cost.
+Every compaction this extension handles adds a line to `~/.pi/agent/cold-compact.jsonl`: whether it was `warm`, `fallback` or left to Pi (`pi`), why the cache couldn't be used, and the summary's tokens and cost. A compaction on return also has `"cold": true` and `cacheExpiredSecondsAgo`, and one that failed `"outcome": "failed"` with the error.
+
+Up to 0.4.1 a compaction on return also showed a notice and left a card in the transcript. Sessions keep those cards in their files, but nothing draws them anymore.
 
 ## Install
 
@@ -99,7 +88,7 @@ The same rule as Pi's cache warming: the last request that used the cache, plus 
 npm test
 ```
 
-Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts on return and when it doesn't, the notices and the card, the warm summary and each reason it falls back, the long cache, the label rewrite, and the overrides.
+Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts on return and when it doesn't, that it shows nothing of its own, what it records, the warm summary and each reason it falls back, the long cache, the label rewrite, and the overrides.
 
 ## Credits
 
