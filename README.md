@@ -1,28 +1,35 @@
 # pi-cold-compact
 
-Compacts a large [Pi](https://pi.dev) conversation when you come back to it after its prompt cache has expired.
+Keeps a long [Pi](https://pi.dev) conversation cheap around its prompt cache. While the cache is warm, compactions are written from it. Once it's gone, a cheaper model writes them. And when you come back to a large conversation after the cache expired, it's compacted before your message goes out.
 
 <p align="center"><img src="media/how-it-works.png" width="520" alt="How it works: you come back to a 122k-token conversation after its cache expired, Haiku summarizes the older part for under 1 cent, and your message goes out on 47k tokens. The first message back costs $0.20 instead of $0.49."></p>
-
-Once the cache is gone, your next message pays to write the whole conversation to the cache again. If the conversation holds more than `minTokens` (100k by default), pi-cold-compact compacts it first, so that message writes a summary instead. A session you never come back to costs nothing.
 
 ## What happens when
 
 | Situation | What happens |
 |---|---|
-| You send a message after the cache has expired, and the conversation holds more than `minTokens` | It compacts, then sends |
+| Pi compacts (its threshold, or `/compact`) while the cache is warm | The session's model writes the summary from the cache: about 99% of the request is read from it, and the summary sees every tool result in full |
+| Pi compacts and the cache can't be used | `fallbackModel` writes the summary with Pi's own compaction, or the session's model where none is set |
+| You send a message after the cache expired, and the conversation holds more than `minTokens` | It compacts (by `fallbackModel`), then sends |
 | The same, with `minTokens` or less | The message goes out as usual |
-| The cache is still alive | Nothing |
 | A session sits open, or you never come back to it | Nothing: it waits for your next message |
 | You send a message while Pi is still working | It's never held: it goes out with the run |
-| The compaction fails | The message still goes out, on the whole conversation, with a warning |
-| `pi -p`, JSON mode, subagents | Nothing. Only interactive sessions compact first: the terminal UI, and RPC clients such as T3 Code |
+| A compaction on return fails | The message still goes out, on the whole conversation, with a warning |
+| `pi -p`, JSON mode, subagents | No compaction on return, and the 5-minute cache. Only interactive sessions (the terminal UI, and RPC clients such as T3 Code) get both |
+
+## Summaries from the warm cache
+
+Pi's own compaction sends the older messages as plain text under its own system prompt. None of that matches what the provider has cached, so the whole summary request is billed as new input, and each tool result is cut to its first 2,000 characters before the summarizer sees it.
+
+A warm summary sends the conversation exactly as the last request did, with one instruction appended as the next turn. Before it leaves, the request is checked to repeat the last one byte for byte up to the new part. If it can't be proved, nothing is sent and `fallbackModel` writes the summary instead. In a test on Opus 5.5 through T3 Code's extension, a 72k-token compaction read 71,716 of its 72,348 input tokens from the cache and cost $0.046.
+
+The cache can't be used when it expired, when Pi has restarted since the last request (T3 Code stops Pi after 30 idle minutes), when the conversation or model changed since, or when the context overflowed. Warm summaries are for Anthropic's Messages API; other providers get `fallbackModel` or Pi's own compaction.
+
+Pi records every active tool in the transcript, including the ones a tool hides from requests, such as T3 Code's `mcp__t3_code__*` aliases. A request rebuilt from the transcript would list those too and never match the cached one, so the declarations the last request didn't carry are left out, as Pi leaves them out.
 
 ## What you see
 
-Everything it does is shown where you're working.
-
-While it compacts, a notice:
+When you come back after the cache expired, a notice while it compacts:
 
 ```text
 ❄ The prompt cache expired 12 min ago: compacting 122k tokens before your message goes out…
@@ -37,16 +44,14 @@ Once the summary is written, a card in the transcript, just above your message:
 
 The card is kept in the session as a custom entry, which never reaches the model, so it's still there when you reopen the session. RPC clients don't draw extension cards, so there the same two lines arrive as a second notice. T3 Code shows both notices in the thread.
 
-If the compaction fails, the card says so, and the message goes out on the whole conversation.
-
-The two smaller jobs also tell you when they act:
+The smaller jobs also tell you when they act:
 
 ```text
 pi-cold-compact: 2 models now auto-compact at 350k tokens, from the next session
 pi-cold-compact: a request was labelled sdk-cli; it went out as claude-desktop. Shown once per session.
 ```
 
-Pi's own `notices.compactionCosts` setting adds the cost of every compaction to the transcript, including the ones Pi starts itself.
+Other compactions show nothing of their own. Pi's `notices.compactionCosts` setting adds the cost of every compaction to the transcript. Every compaction this extension handles adds a line to `~/.pi/agent/cold-compact.jsonl`: whether it was `warm`, `fallback` or left to Pi (`pi`), why the cache couldn't be used, and the summary's tokens and cost.
 
 ## Install
 
@@ -54,7 +59,7 @@ Pi's own `notices.compactionCosts` setting adds the cost of every compaction to 
 pi install git:github.com/aaditya-v-more/pi-cold-compact
 ```
 
-Tested with Pi 1.7.0 (and 1.6.0), next to `@gotgenes/pi-anthropic-auth` and `pi-cache-keeper`.
+Tested with Pi 1.7.0, next to `@gotgenes/pi-anthropic-auth` and T3 Code. It replaces pi-cache-keeper: don't run both, since both write the summary.
 
 ## Settings
 
@@ -65,7 +70,8 @@ In `~/.pi/agent/settings.json`, under `coldCompact`. Every field is optional.
   "coldCompact": {
     "minTokens": 100000,
     "capTokens": 350000,
-    "label": "claude-desktop"
+    "label": "claude-desktop",
+    "fallbackModel": "anthropic/claude-haiku-5-5"
   }
 }
 ```
@@ -73,29 +79,19 @@ In `~/.pi/agent/settings.json`, under `coldCompact`. Every field is optional.
 | Field | Default | Meaning |
 |---|---|---|
 | `minTokens` | `100000` | Compact on return only above this many tokens of context. `0` turns it off. |
+| `fallbackModel` | `""` (off) | The model that writes a summary the cache can't serve, as `provider/model`. It runs Pi's own compaction on that model, at its lowest thinking level, if Pi has credentials for it and its window holds the request. Otherwise, or when it's the session's own model, Pi's compaction runs on the session's model. |
+| `warmSummary` | `true` | Write summaries from the warm cache. `false` sends every compaction to `fallbackModel`. |
+| `longCache` | `true` | Ask for the 1-hour cache in interactive sessions (`PI_CACHE_RETENTION=long`). Headless runs keep 5 minutes, also when they inherit the variable from an interactive session. A `PI_CACHE_RETENTION` you set yourself is left alone. |
 | `capTokens` | `0` (off) | Compact every model at this size. Pi's threshold is relative (the model's window minus `compaction.reserveTokens`), so this writes a per-model `reserveTokens` into `compaction.modelOverrides` for each model with a larger window. New models are picked up at the next session start or model switch. |
-| `label` | `""` (off) | The client label for the billing header that `@gotgenes/pi-anthropic-auth` adds to each Anthropic request. Just before a request is sent, any other label there is rewritten to this one. It's plain text, outside the header's hashes, so the request stays valid. Only the header is read, where pi-anthropic-auth puts it (at the start of a thread follow-up, after the messages otherwise), so a long conversation adds nothing to the check. |
+| `label` | `""` (off) | The client label for the billing header that `@gotgenes/pi-anthropic-auth` adds to each Anthropic request. Just before a request is sent, any other label there is rewritten to this one. It's plain text, outside the header's hashes, so the request stays valid. Only the header is read, so a long conversation adds nothing to the check. |
 
 Why 100k: after a compaction, a typical session keeps about 40k tokens (the system prompt and tools, the summary, and the last 20k tokens, which Pi keeps as they are). Below 100k the saving is small, and the summary loses detail.
 
-## Which model writes the summary
-
-It runs Pi's own compaction, the same as `/compact`, so other extensions' compaction hooks apply. On its own, Pi uses the session's model. With [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), `fallbackCompactionModel` picks a cheaper model for every summary the cache can't serve, which is always the case here:
-
-```json
-{
-  "cacheKeeper": {
-    "compactBeforeExpiry": false,
-    "fallbackCompactionModel": "anthropic/claude-haiku-5-5"
-  }
-}
-```
-
-`compactBeforeExpiry: false` turns off pi-cache-keeper's own compaction just before the cache expires. That one reads the warm cache, but it pays for a summary in every idle session, including the ones you never reopen.
+Why a cheaper fallback model: on return the cache is always gone. The fallback model reads the older part of the conversation uncached at its own price, a fraction of what the session's model would pay to write it to the cache again (2× its input price on the 1-hour cache). As with Pi's own compaction, it sees each tool result cut to its first 2,000 characters.
 
 ## When the cache counts as expired
 
-The same rule as Pi's cache warming: the last request that used the cache, plus the model's cache lifetime for the retention in use. For Anthropic that is 5 minutes, or 1 hour with `PI_CACHE_RETENTION=long`, which pi-cache-keeper sets for interactive sessions. Models with no known lifetime are left alone.
+The same rule as Pi's cache warming: the last request that used the cache, plus the model's cache lifetime for the retention in use. For Anthropic that is 5 minutes, or 1 hour with `PI_CACHE_RETENTION=long`. Models with no known lifetime never compact on return.
 
 ## Tests
 
@@ -103,11 +99,13 @@ The same rule as Pi's cache warming: the last request that used the cache, plus 
 npm test
 ```
 
-Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts and when it doesn't, the notices and the card, a failed compaction, the label rewrite, and the overrides.
+Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts on return and when it doesn't, the notices and the card, the warm summary and each reason it falls back, the long cache, the label rewrite, and the overrides.
 
 ## Credits
 
 The return trigger and the expiry rule follow [pi-idle-compact](https://github.com/pandysp/pi-idle-compact) by pandysp (MIT). What's different: a size limit, no timer for sessions left open, and a message is never held back.
+
+The warm summary and the fallback model are ported from [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) by Gabriel Voicu, which is based on [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction) by Nico Bailon (both MIT). What's different: Anthropic only, the hidden tool declarations left out, and no footer, settings menu, keep-warm or compaction before expiry.
 
 ## License
 

@@ -1,6 +1,8 @@
 MIT License
 
 Copyright (c) 2026 Aaditya Vitthal More
+Copyright (c) 2026 Nico Bailon (parts of warm-summary.ts, from pi-cached-compaction)
+Copyright (c) 2026 Gabriel Voicu (parts of warm-summary.ts and fallback-summary.ts, from pi-cache-keeper)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
