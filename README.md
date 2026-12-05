@@ -71,8 +71,22 @@ In `~/.pi/agent/settings.json`, under `coldCompact`. Every field is optional.
 | `fallbackModel` | `""` (off) | The model that writes a summary the cache can't serve, as `provider/model`. It runs Pi's own compaction on that model, at its lowest thinking level, if Pi has credentials for it and its window holds the request. Otherwise, or when it's the session's own model, Pi's compaction runs on the session's model. |
 | `warmSummary` | `true` | Write summaries from the warm cache. `false` sends every compaction to `fallbackModel`. |
 | `longCache` | `true` | Ask for the 1-hour cache in interactive sessions (`PI_CACHE_RETENTION=long`). Headless runs keep 5 minutes, also when they inherit the variable from an interactive session. A `PI_CACHE_RETENTION` you set yourself is left alone. |
-| `capTokens` | `0` (off) | Compact every model at this size. Pi's threshold is relative (the model's window minus `compaction.reserveTokens`), so this writes a per-model `reserveTokens` into `compaction.modelOverrides` for each model with a larger window. New models are picked up at the next session start or model switch. When the cap goes up past a model's window, or is turned off, the overrides it wrote for the earlier cap are taken back, so Pi's own threshold applies to those models again; other overrides are left alone. The cap they were written for is kept in `~/.pi/agent/cold-compact-cap.json`. |
+| `capTokens` | `0` (off) | Compact every model at this size. Pi's threshold is relative (the model's window minus `compaction.reserveTokens`), so this writes a per-model `reserveTokens` into `compaction.modelOverrides` for each model with a larger window. New models are picked up at the next session start or model switch. When the cap goes up past a model's window, or is turned off, the overrides it wrote for the earlier cap are taken back, so Pi's own threshold applies to those models again; other overrides are left alone. The cap they were written for is kept in `~/.pi/agent/cold-compact-cap.json`. For another size in one folder, see below. |
 | `label` | `""` (off) | The client label for the billing header that `@gotgenes/pi-anthropic-auth` adds to each Anthropic request. Just before a request is sent, any other label there is rewritten to this one. It's plain text, outside the header's hashes, so the request stays valid. Only the header is read, so a long conversation adds nothing to the check. |
+
+### A different size in one folder
+
+Set `capTokens` in that folder's own `.pi/settings.json`, and sessions started there compact at that size instead:
+
+```json
+{
+  "coldCompact": {
+    "capTokens": 300000
+  }
+}
+```
+
+The overrides for it are written into the same file, which Pi merges over `~/.pi/agent/settings.json`, so sessions started anywhere else keep the size set there. The folder has to be trusted (`/trust`), or Pi skips its settings. Take the setting out and the folder's overrides are taken back at the next session start. Only the folder a session starts in is read: a subfolder or a worktree somewhere else needs its own file. Like the cap for every folder, it applies from the session after the one that wrote the overrides.
 
 Why 100k: after a compaction, a typical session keeps about 40k tokens (the system prompt and tools, the summary, and the last 20k tokens, which Pi keeps as they are). Below 100k the saving is small, and the summary loses detail.
 
@@ -88,7 +102,7 @@ The same rule as Pi's cache warming: the last request that used the cache, plus 
 npm test
 ```
 
-Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts on return and when it doesn't, that it shows nothing of its own, what it records, the warm summary and each reason it falls back, the long cache, the label rewrite, and the overrides.
+Runs every job against a stand-in Pi with plain Node 23.6 or later, with no dependencies to install: when it compacts on return and when it doesn't, that it shows nothing of its own, what it records, the warm summary and each reason it falls back, the long cache, the label rewrite, and the overrides, for every folder and for one.
 
 ## Credits
 

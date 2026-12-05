@@ -1,6 +1,6 @@
 // Every job of the extension, against a stand-in Pi: node --import ./test/register.mjs --test test/*.test.ts
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -82,6 +82,8 @@ function session(options: {
 	tokens?: number;
 	compact?: (options: CompactOptions) => void;
 	models?: any[];
+	/** The folder the session was started in. */
+	cwd?: string;
 	/** The summary request on the session's model: what Pi built from the messages, and what it answers. */
 	stream?: (model: any, context: any, options: any) => { result: () => Promise<any> };
 	auth?: boolean;
@@ -90,6 +92,7 @@ function session(options: {
 	let compactions = 0;
 	const ctx = {
 		mode: options.mode ?? "tui",
+		cwd: options.cwd,
 		hasUI: options.hasUI ?? true,
 		isIdle: () => options.idle ?? true,
 		model: "model" in options ? options.model : SONNET,
@@ -461,6 +464,63 @@ describe("same size cap on every model", () => {
 		const { emit } = load({});
 		await emit("session_start", { type: "session_start" }, session({ models }).ctx);
 		assert.equal(readFileSync(settingsPath, "utf8"), "{}");
+	});
+});
+
+describe("a cap for one folder", () => {
+	const settingsPath = join(agentDir, "settings.json");
+	const folder = mkdtempSync(join(tmpdir(), "pi-cold-compact-folder-"));
+	const folderSettings = join(folder, ".pi", "settings.json");
+	const folderCapFile = join(folder, ".pi", "cold-compact-cap.json");
+	const models = [
+		{ provider: "anthropic", id: "claude-opus-5-5", contextWindow: 1_000_000 },
+		{ provider: "openai", id: "gpt-5", contextWindow: 350_000 },
+		{ provider: "anthropic", id: "claude-haiku-4-5", contextWindow: 200_000 },
+	];
+	const everywhere = { "anthropic/claude-opus-5-5": { reserveTokens: 600_000 } };
+
+	test("writes the folder's overrides into the folder's settings, and leaves the cap for every folder alone", async () => {
+		writeFileSync(settingsPath, JSON.stringify({ coldCompact: { capTokens: 400_000 }, compaction: { modelOverrides: everywhere } }));
+		writeFileSync(join(agentDir, "cold-compact-cap.json"), JSON.stringify({ capTokens: 400_000 }));
+		mkdirSync(join(folder, ".pi"));
+		writeFileSync(folderSettings, JSON.stringify({ coldCompact: { capTokens: 300_000 } }));
+		// Pi's merged settings carry the folder's cap.
+		const { emit } = load({ coldCompact: { capTokens: 300_000 } });
+		const s = session({ models, model: undefined, cwd: folder });
+		await emit("session_start", { type: "session_start" }, s.ctx);
+		assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides, everywhere);
+		assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "cold-compact-cap.json"), "utf8")), { capTokens: 400_000 });
+		assert.deepEqual(JSON.parse(readFileSync(folderSettings, "utf8")), {
+			coldCompact: { capTokens: 300_000 },
+			compaction: { modelOverrides: { "anthropic/claude-opus-5-5": { reserveTokens: 700_000 }, "openai/gpt-5": { reserveTokens: 50_000 } } },
+		});
+		assert.deepEqual(JSON.parse(readFileSync(folderCapFile, "utf8")), { capTokens: 300_000 });
+		assert.deepEqual(s.notices, [["pi-cold-compact: in this folder, 2 models now auto-compact at 300k tokens, from the next session", "info"]]);
+
+		// Nothing to change the next time, and nothing said.
+		const again = session({ models, model: undefined, cwd: folder });
+		await emit("session_start", { type: "session_start" }, again.ctx);
+		assert.deepEqual(again.notices, []);
+	});
+
+	test("a session started somewhere else keeps the cap for every folder", async () => {
+		const { emit } = load({ coldCompact: { capTokens: 400_000 } });
+		const s = session({ models, model: undefined, cwd: tmpdir() });
+		await emit("session_start", { type: "session_start" }, s.ctx);
+		assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides, everywhere);
+		assert.deepEqual(s.notices, []);
+	});
+
+	test("takes the folder's overrides back when its cap is removed", async () => {
+		const settings = JSON.parse(readFileSync(folderSettings, "utf8"));
+		delete settings.coldCompact;
+		writeFileSync(folderSettings, JSON.stringify(settings));
+		const { emit } = load({ coldCompact: { capTokens: 400_000 } });
+		const s = session({ models, model: undefined, cwd: folder });
+		await emit("session_start", { type: "session_start" }, s.ctx);
+		assert.deepEqual(JSON.parse(readFileSync(folderSettings, "utf8")).compaction.modelOverrides, {});
+		assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).compaction.modelOverrides, everywhere);
+		assert.deepEqual(s.notices, [["pi-cold-compact: in this folder, 2 models back on the size set for every folder, from the next session", "info"]]);
 	});
 });
 

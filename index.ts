@@ -9,7 +9,8 @@
 // - fallbackModel: where the cache can't be used (it expired, Pi restarted, or the request can't be proved to repeat
 //   the last one), this model writes the summary with Pi's own compaction instead of the session's model.
 // - longCache: interactive sessions ask for the 1-hour cache (PI_CACHE_RETENTION=long); headless runs keep 5 minutes.
-// - capTokens: compact every model at this size, through a per-model reserveTokens override in settings.json.
+// - capTokens: compact every model at this size, through a per-model reserveTokens override in settings.json. Set in a
+//   folder's own .pi/settings.json, it is the size for sessions started in that folder only.
 // - label: the client label pi-anthropic-auth puts in Anthropic's billing header, rewritten just before a request is
 //   sent. It is plain text there, outside the header's hashes, so the request stays valid.
 //
@@ -17,7 +18,7 @@
 // compaction this extension handles adds one line to ~/.pi/agent/cold-compact.jsonl: which path wrote the summary,
 // why the cache couldn't be used where it wasn't, and for a cold compaction how long ago the cache expired.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import { clampThinkingLevel, contentText, type AssistantMessage, type ThinkingLevel, type Usage } from "@earendil-works/pi-ai";
 import {
@@ -384,6 +385,16 @@ export function syncCap(dir: string, models: Windowed[], cap: number): { capped:
 	return { capped, released };
 }
 
+/** `coldCompact.capTokens` as the settings file at `path` itself sets it; undefined where it doesn't. */
+function fileCap(path: string): number | undefined {
+	try {
+		const cap = JSON.parse(readFileSync(path, "utf8")).coldCompact?.capTokens;
+		return typeof cap === "number" && Number.isFinite(cap) && cap >= 0 ? cap : undefined;
+	} catch {
+		return undefined; // No such file, or not JSON: nothing set there.
+	}
+}
+
 // Client label
 
 type Shared = typeof globalThis & { [LABEL]?: string; [LABEL_NOTICE]?: (from: string, to: string) => void };
@@ -562,17 +573,27 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	const syncCapAndReport = (ctx: ExtensionContext) => {
-		const { capTokens } = readSettings(pi);
 		try {
 			const models: Windowed[] = [...ctx.modelRegistry.getAll()];
 			if (ctx.model) models.push(ctx.model);
-			const { capped, released } = syncCap(getAgentDir(), models, capTokens);
 			const count = (n: number) => (n === 1 ? "1 model" : `${n} models`);
-			const said = [
-				capped > 0 ? `${count(capped)} now auto-compact at ${formatTokens(capTokens)} tokens` : "",
-				released > 0 ? `${count(released)} back on Pi's own compaction threshold` : "",
-			].filter(Boolean);
-			if (said.length > 0 && ctx.hasUI) ctx.ui.notify(`pi-cold-compact: ${said.join(", ")}, from the next session`, "info");
+			const sync = (dir: string, cap: number, ownFolder: boolean) => {
+				const { capped, released } = syncCap(dir, models, cap);
+				const said = [
+					capped > 0 ? `${count(capped)} now auto-compact at ${formatTokens(cap)} tokens` : "",
+					released > 0 ? `${count(released)} back on ${ownFolder ? "the size set for every folder" : "Pi's own compaction threshold"}` : "",
+				].filter(Boolean);
+				if (said.length > 0 && ctx.hasUI) ctx.ui.notify(`pi-cold-compact: ${ownFolder ? "in this folder, " : ""}${said.join(", ")}, from the next session`, "info");
+			};
+			// A cap in the folder's own .pi/settings.json is for sessions started there: its overrides go into that file,
+			// which Pi merges over the agent directory's, and the cap for every folder is then read from the agent
+			// directory's file, since Pi's merged settings carry the folder's.
+			const agentDir = getAgentDir();
+			const folder = typeof ctx.cwd === "string" && resolve(ctx.cwd, ".pi") !== resolve(agentDir) ? join(ctx.cwd, ".pi") : undefined;
+			const folderCap = folder ? fileCap(join(folder, "settings.json")) : undefined;
+			sync(agentDir, folderCap === undefined ? readSettings(pi).capTokens : (fileCap(join(agentDir, "settings.json")) ?? DEFAULTS.capTokens), false);
+			// With the folder's cap removed, the overrides written for it are taken back.
+			if (folder && (folderCap !== undefined || existsSync(join(folder, CAP_FILE)))) sync(folder, folderCap ?? 0, true);
 		} catch (error) {
 			if (ctx.hasUI) ctx.ui.notify(`pi-cold-compact couldn't update the compaction overrides: ${(error as Error).message}`, "error");
 		}
